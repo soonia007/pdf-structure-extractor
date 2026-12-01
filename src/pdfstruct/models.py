@@ -52,16 +52,40 @@ class TextLine(BaseModel):
     segments: list[Segment] = []
 
 
+class Cell(BaseModel):
+    row: int
+    col: int
+    text: str | None = None
+    row_span: int = 1
+    col_span: int = 1
+    header: bool = False
+    bbox: BBox | None = None
+
+
+class Column(BaseModel):
+    index: int
+    name: str = Field(description="header text; multi-row headers joined, e.g. 'Q1 Sales'")
+    type: Literal["number", "date", "text", "empty"] = "text"
+    x0: float | None = None
+    x1: float | None = None
+
+
 class Table(BaseModel):
     id: str
     bbox: BBox
-    strategy: Literal["lines", "text", "columns"] = Field(
+    strategy: Literal["lines", "text", "columns", "rows"] = Field(
         default="lines",
-        description="lines: ruled cells; columns: ruled columns with rows taken from text lines; text: no lines",
+        description=(
+            "lines: ruled cells; columns: ruled columns, rows from text lines; "
+            "rows: horizontal rules only, columns from text alignment; text: no lines"
+        ),
     )
     n_rows: int
     n_cols: int
-    rows: list[list[str | None]]
+    header_rows: int = Field(default=1, description="rows at the top that form the header")
+    rows: list[list[str | None]] = Field(description="the grid; positions covered by a merged cell are null")
+    columns: list[Column] = []
+    cells: list[Cell] = Field(default=[], description="every cell with its span and box (merged areas once)")
 
 
 class Image(BaseModel):

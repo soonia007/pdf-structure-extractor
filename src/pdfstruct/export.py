@@ -71,24 +71,65 @@ def _is_header_like(row: list) -> bool:
     return bool(cells) and not any(_AMOUNT.match(str(c).strip()) for c in cells)
 
 
+def _filled_body(t) -> list[list]:
+    """Data rows, with a merged body cell's value repeated in every row/column it covers
+    (each row is then complete on its own: filtering and sorting in Excel keep working)."""
+    rows = [list(r) for r in t.rows]
+    for cell in t.cells:
+        if cell.row < t.header_rows or (cell.row_span == 1 and cell.col_span == 1):
+            continue
+        for r in range(cell.row, min(cell.row + cell.row_span, len(rows))):
+            for c in range(cell.col, min(cell.col + cell.col_span, len(rows[r]))):
+                rows[r][c] = cell.text
+    return [r for r in rows[t.header_rows :] if any(c not in (None, "") for c in r)]
+
+
+def _header_of(t) -> tuple[list, list[list], dict]:
+    """(column names, raw header rows, spans inside the header)."""
+    names = [c.name for c in t.columns] if t.columns else [c or "" for c in (t.rows[0] if t.rows else [])]
+    grid = [list(r) for r in t.rows[: t.header_rows]]
+    spans = {
+        f"{cell.row},{cell.col}": [cell.row_span, cell.col_span]
+        for cell in t.cells
+        if cell.row < t.header_rows and (cell.row_span > 1 or cell.col_span > 1)
+    }
+    return names, grid, spans
+
+
 def merged_tables(doc: Document) -> list[dict]:
     """All tables in the document, with tables continued across pages joined into one."""
     groups: list[dict] = []
     for page in doc.pages:
         for t_index, t in enumerate(page.tables):
-            rows = [list(r) for r in t.rows if any(c not in (None, "") for c in r)]
-            if not rows:
+            names, header_grid, header_spans = _header_of(t)
+            body = _filled_body(t)
+            if not body and not t.header_rows:
                 continue
-            key = [_fold(c) for c in rows[0]]
+            key = [_fold(c) for c in names]
             last = groups[-1] if groups else None
-            same_width = last is not None and len(rows[0]) == len(last["header"])
-            if same_width and key == last["key"]:
-                last["rows"].extend(rows[1:])  # header repeated on the new page
-            elif same_width and t_index == 0 and page.number == last["pages"][-1] + 1 and not _is_header_like(rows[0]):
-                last["rows"].extend(rows)  # continued without a header
+            same_width = last is not None and len(names) == len(last["header"])
+            if same_width and t.header_rows and key == last["key"]:
+                last["rows"].extend(body)  # header repeated on the new page
+            elif (
+                same_width
+                and t_index == 0
+                and page.number == last["pages"][-1] + 1
+                and (not t.header_rows or not _is_header_like(t.rows[0]))
+            ):
+                last["rows"].extend([list(r) for r in t.rows if any(c not in (None, "") for c in r)])  # no header
             else:
                 groups.append(
-                    {"header": rows[0], "key": key, "rows": rows[1:], "pages": [page.number], "strategy": t.strategy}
+                    {
+                        "header": names,
+                        "key": key,
+                        "rows": body,
+                        "pages": [page.number],
+                        "strategy": t.strategy,
+                        "header_rows": t.header_rows,
+                        "header_grid": header_grid,
+                        "header_spans": header_spans,
+                        "column_types": [c.type for c in t.columns],
+                    }
                 )
                 continue
             if page.number not in last["pages"]:
@@ -108,6 +149,10 @@ def merged_tables(doc: Document) -> list[dict]:
                 "n_rows": len(g["rows"]),
                 "n_cols": len(g["header"]),
                 "strategy": g["strategy"],
+                "header_rows": g["header_rows"],
+                "header_grid": g["header_grid"],
+                "header_spans": g["header_spans"],
+                "column_types": g["column_types"],
             }
         )
     return out
@@ -144,14 +189,22 @@ def xlsx_export(doc: Document, edits: dict[str, Any] | None = None) -> bytes:
     head_font = Font(bold=True)
     head_fill = PatternFill("solid", fgColor="EAF0FD")
 
-    def write_sheet(ws, header: list, rows: list[list]) -> None:
+    def write_sheet(ws, header: list, rows: list[list], header_grid: list | None = None, spans: dict | None = None):
         widths = [len(str(h or "")) for h in header]
-        for c, h in enumerate(header, 1):
-            cell = ws.cell(row=1, column=c, value=str(h or f"col{c}"))
-            cell.data_type = "s"
-            cell.font, cell.fill = head_font, head_fill
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
-        for r, row in enumerate(rows, 2):
+        grid = header_grid if header_grid and len(header_grid) > 1 else [header]
+        for r, hrow in enumerate(grid, 1):
+            for c in range(1, len(header) + 1):
+                h = hrow[c - 1] if c - 1 < len(hrow) else None
+                cell = ws.cell(row=r, column=c, value=str(h) if h else (None if len(grid) > 1 else f"col{c}"))
+                cell.data_type = "s"
+                cell.font, cell.fill = head_font, head_fill
+                cell.alignment = Alignment(vertical="center", horizontal="center" if len(grid) > 1 else None,
+                                           wrap_text=True)  # fmt: skip
+        for key, (r_span, c_span) in (spans or {}).items() if len(grid) > 1 else []:
+            r0, c0 = (int(x) for x in key.split(","))
+            ws.merge_cells(start_row=r0 + 1, start_column=c0 + 1, end_row=r0 + r_span, end_column=c0 + c_span)
+        first = len(grid) + 1
+        for r, row in enumerate(rows, first):
             for c, raw in enumerate(row, 1):
                 value, fmt = typed_cell(raw)
                 cell = ws.cell(row=r, column=c, value=value)
@@ -165,9 +218,10 @@ def xlsx_export(doc: Document, edits: dict[str, Any] | None = None) -> bytes:
                     widths.append(len(str(raw or "")))
         for c, width in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(c)].width = min(max(width + 2, 8), 60)
-        ws.freeze_panes = "A2"
+        ws.freeze_panes = f"A{first}"
         if rows:
-            ws.auto_filter.ref = f"A1:{get_column_letter(max(len(header), 1))}{len(rows) + 1}"
+            last_col = get_column_letter(max(len(header), 1))
+            ws.auto_filter.ref = f"A{first - 1}:{last_col}{len(rows) + first - 1}"
 
     info = wb.active
     info.title = _sheet_name("ข้อมูลเอกสาร", used)
@@ -199,7 +253,7 @@ def xlsx_export(doc: Document, edits: dict[str, Any] | None = None) -> bytes:
 
     for t in merged_tables(doc):
         ws = wb.create_sheet(_sheet_name(f"{t['title']} ({t['span']})", used))
-        write_sheet(ws, t["header"], t["rows"])
+        write_sheet(ws, t["header"], t["rows"], t["header_grid"], t["header_spans"])
 
     buf = io.BytesIO()
     wb.save(buf)

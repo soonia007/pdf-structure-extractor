@@ -64,6 +64,116 @@
       "title": "BBox",
       "type": "object"
     },
+    "Cell": {
+      "properties": {
+        "row": {
+          "title": "Row",
+          "type": "integer"
+        },
+        "col": {
+          "title": "Col",
+          "type": "integer"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "row_span": {
+          "default": 1,
+          "title": "Row Span",
+          "type": "integer"
+        },
+        "col_span": {
+          "default": 1,
+          "title": "Col Span",
+          "type": "integer"
+        },
+        "header": {
+          "default": false,
+          "title": "Header",
+          "type": "boolean"
+        },
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "row",
+        "col"
+      ],
+      "title": "Cell",
+      "type": "object"
+    },
+    "Column": {
+      "properties": {
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "name": {
+          "description": "header text; multi-row headers joined, e.g. 'Q1 Sales'",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "text",
+          "enum": [
+            "number",
+            "date",
+            "text",
+            "empty"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "x0": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "X0"
+        },
+        "x1": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "X1"
+        }
+      },
+      "required": [
+        "index",
+        "name"
+      ],
+      "title": "Column",
+      "type": "object"
+    },
     "Extraction": {
       "properties": {
         "tool": {
@@ -598,11 +708,12 @@
         },
         "strategy": {
           "default": "lines",
-          "description": "lines: ruled cells; columns: ruled columns with rows taken from text lines; text: no lines",
+          "description": "lines: ruled cells; columns: ruled columns, rows from text lines; rows: horizontal rules only, columns from text alignment; text: no lines",
           "enum": [
             "lines",
             "text",
-            "columns"
+            "columns",
+            "rows"
           ],
           "title": "Strategy",
           "type": "string"
@@ -615,7 +726,14 @@
           "title": "N Cols",
           "type": "integer"
         },
+        "header_rows": {
+          "default": 1,
+          "description": "rows at the top that form the header",
+          "title": "Header Rows",
+          "type": "integer"
+        },
         "rows": {
+          "description": "the grid; positions covered by a merged cell are null",
           "items": {
             "items": {
               "anyOf": [
@@ -630,6 +748,23 @@
             "type": "array"
           },
           "title": "Rows",
+          "type": "array"
+        },
+        "columns": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Column"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "cells": {
+          "default": [],
+          "description": "every cell with its span and box (merged areas once)",
+          "items": {
+            "$ref": "#/$defs/Cell"
+          },
+          "title": "Cells",
           "type": "array"
         }
       },

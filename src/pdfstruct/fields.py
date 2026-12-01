@@ -387,6 +387,18 @@ def _extract_table(doc: Document, spec: FieldSpec) -> FieldValue:
                     header_idx, col_map = r, mapping
                     break
             start = header_idx + 1 if header_idx is not None else None
+            if header_idx is None and table.columns and table.header_rows:
+                # multi-row headers: match against the joined column names ("Q1 Sales")
+                names = [_fold(c.name) for c in table.columns]
+                mapping = {}
+                for h, col in wanted.items():
+                    idx = next((i for i, n in enumerate(names) if n == h), None)
+                    if idx is None:
+                        idx = next((i for i, n in enumerate(names) if h in n and i not in mapping), None)
+                    if idx is not None:
+                        mapping[idx] = col
+                if len(mapping) == len(wanted):
+                    col_map, start = mapping, table.header_rows
             if (
                 header_idx is None
                 and prev is not None

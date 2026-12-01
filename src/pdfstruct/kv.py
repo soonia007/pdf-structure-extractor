@@ -198,27 +198,40 @@ def _column_of(seg: Segment, header: list[Segment]) -> int | None:
     return idx if dist < 40 else None
 
 
+def _assign(segments: list[Segment], header: list[Segment]) -> list[str | None] | None:
+    cells: list[str | None] = [None] * len(header)
+    for s in segments:
+        col = _column_of(s, header)
+        if col is None:
+            return None
+        cells[col] = s.text if cells[col] is None else f"{cells[col]} {s.text}"
+    return cells
+
+
 def find_text_tables(lines: list[TextLine], avoid: list[tuple[float, float, float, float]] = ()) -> list[tuple]:
     """Tables drawn without lines: a header row of labels, then aligned rows that contain numbers.
 
-    Returns (rows, bbox) per table. Conservative on purpose: a table must have
-    >= 3 columns and >= 1 data row, each row must have a number and fit the
-    header's columns; it ends at the first line that does not (e.g. "Total").
+    Returns (rows, bbox, column_x) per table. Conservative on purpose: a table
+    needs >= 3 columns and >= 1 data row, each row must contain a number and
+    fit the header's columns. A line with text only in text columns and an
+    empty first column, right under a row, is that row's wrapped text and is
+    joined to it. The table ends at the first line that fits none of this
+    (e.g. "Total").
     """
 
     def inside(line: TextLine) -> bool:
         cy = (line.bbox.top + line.bbox.bottom) / 2
         return any(x0 <= line.bbox.x0 <= x1 and t <= cy <= b for x0, t, x1, b in avoid)
 
+    def header_ok(seg: Segment) -> bool:
+        text = seg.text.strip().rstrip(".")  # "No." is a header too
+        return is_label_like(text) and not _numeric(text)
+
     tables = []
     i = 0
     while i < len(lines):
         header = lines[i].segments
-        if (
-            len(header) < 3
-            or inside(lines[i])
-            or not all(is_label_like(s.text) and not _numeric(s.text) for s in header)
-        ):
+        if len(header) < 3 or inside(lines[i]) or not all(header_ok(s) for s in header):
             i += 1
             continue
         rows: list[list[str | None]] = []
@@ -231,21 +244,28 @@ def find_text_tables(lines: list[TextLine], avoid: list[tuple[float, float, floa
             gap = ln.bbox.top - last.bbox.top
             if ln.bbox.top - last.bbox.bottom > 3 * height or inside(ln):
                 break
+            cells = _assign(ln.segments, header)
+            numeric = any(_numeric(s.text) for s in ln.segments)
+            filled = {c for c in range(len(header)) if any(r[c] for r in rows)}
+            numeric_cols = {c for c in filled if all(r[c] is None or _numeric(r[c]) for r in rows)}
+            # wrapped text of the row above: close under it, words only, nothing in the first or number columns
+            if (
+                rows
+                and cells is not None
+                and not numeric
+                and not cells[0]
+                and not any(cells[c] for c in numeric_cols)
+                and ln.bbox.top - last.bbox.bottom <= 1.0 * height
+            ):
+                rows[-1] = [a if not b else (b if not a else f"{a} {b}") for a, b in zip(rows[-1], cells, strict=True)]
+                last = ln
+                j += 1
+                continue
             if step is not None and gap > step * 1.6:
                 break  # a bigger gap: the table has ended (totals, notes)
-            cells: list[str | None] = [None] * len(header)
-            ok = len(ln.segments) >= max(2, (len(header) + 1) // 2) and any(_numeric(s.text) for s in ln.segments)
-            for s in ln.segments if ok else []:
-                col = _column_of(s, header)
-                if col is None:
-                    ok = False
-                    break
-                cells[col] = s.text if cells[col] is None else f"{cells[col]} {s.text}"
-            if ok and rows:
-                filled = {c for c in range(len(header)) if any(r[c] for r in rows)}
-                numeric_cols = {c for c in filled if all(r[c] is None or _numeric(r[c]) for r in rows)}
-                if any(cells[c] and not _numeric(cells[c]) for c in numeric_cols):
-                    ok = False  # words in a number column ("Subtotal"): not an item row
+            ok = cells is not None and numeric and len(ln.segments) >= max(2, (len(header) + 1) // 2)
+            if ok and rows and any(cells[c] and not _numeric(cells[c]) for c in numeric_cols):
+                ok = False  # words in a number column ("Subtotal"): not an item row
             if not ok:
                 break
             if rows:
@@ -254,10 +274,12 @@ def find_text_tables(lines: list[TextLine], avoid: list[tuple[float, float, floa
             last = ln
             j += 1
         if rows:
-            x0 = min(s.bbox.x0 for s in header)
-            x1 = max(max(s.bbox.x1 for s in header), max(ln.bbox.x1 for ln in lines[i + 1 : j]))
+            body = lines[i + 1 : j]
+            x0 = min(min(s.bbox.x0 for s in header), min(ln.bbox.x0 for ln in body))
+            x1 = max(max(s.bbox.x1 for s in header), max(ln.bbox.x1 for ln in body))
             bbox = (x0, lines[i].bbox.top, x1, lines[j - 1].bbox.bottom)
-            tables.append(([[s.text for s in header], *rows], bbox))
+            column_x = [(s.bbox.x0, s.bbox.x1) for s in header]
+            tables.append(([[s.text for s in header], *rows], bbox, column_x))
             i = j
         else:
             i += 1

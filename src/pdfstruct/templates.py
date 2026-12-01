@@ -239,12 +239,15 @@ def observe(doc: Document, constants: set[str] | None = None) -> Sample:
         for t in page.tables:
             if len(t.rows) < 2 or _is_kv_table(t):
                 continue
-            header = [c or "" for c in t.rows[0]]
+            if t.columns and t.header_rows > 1:  # multi-row header: use the joined names ("Q1 Sales")
+                header, body = [c.name for c in t.columns], t.rows[t.header_rows :]
+            else:
+                header, body = [c or "" for c in t.rows[0]], t.rows[1:]
             if not all(header) or any(infer_type(h) in ("number", "integer") for h in header):
                 continue
             col_types: list[ValueType] = []
             for c in range(len(header)):
-                cells = [r[c] for r in t.rows[1:] if c < len(r) and r[c]]
+                cells = [r[c] for r in body if c < len(r) and r[c]]
                 types = {infer_type(x) for x in cells}
                 if types and types <= {"integer"}:
                     col_types.append("integer")
@@ -595,7 +598,12 @@ def _fold(s: str) -> str:
 
 def score(doc: Document, template: Template) -> MatchResult:
     haystack = _fold("\n".join(p.text for p in doc.pages))
-    found = sum(1 for a in template.anchors if _fold(a) in haystack)
+
+    def present(anchor: str) -> bool:
+        # whole text, or every word of it (a two-row table header "Q1" / "Sales" is stored as "Q1 Sales")
+        return _fold(anchor) in haystack or all(_fold(w) in haystack for w in anchor.split())
+
+    found = sum(1 for a in template.anchors if present(a))
     total = len(template.anchors)
     s = found / total if total else 0.0
     lo, hi = template.page_count_range

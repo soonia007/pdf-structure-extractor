@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, errors
+from . import tables as tables_mod
 from .errors import EncryptedPDFError, ExtractionTimeout, NotAPDFError, UnreadablePDFError
 from .kv import find_text_tables
 from .layout import (
@@ -57,6 +58,7 @@ from .models import (
     TextLine,
 )
 from .normalize import count_private_use, count_unmapped, normalize_text
+from .tables import build_table
 
 log = logging.getLogger(__name__)
 
@@ -307,23 +309,32 @@ def _page_with_pdfplumber(pl_page: Any, number: int, with_tables: bool) -> tuple
                 n_cols = max((len(r) for r in rows), default=0)
                 if len(rows) < 1 or n_cols < 2:
                     continue
-                strategy = "lines"
+                table_id = f"p{number}-t{len(tables) + 1}"
                 split = _rows_from_text_lines(t, rows, raw_words)
-                if split is not None:
-                    rows, strategy = split, "columns"
-                table_boxes.append(t.bbox)
-                tables.append(
-                    Table(
-                        id=f"p{number}-t{len(tables) + 1}",
-                        bbox=BBox.of(*t.bbox),
-                        strategy=strategy,
-                        n_rows=len(rows),
-                        n_cols=n_cols,
-                        rows=rows,
+                if split is not None:  # ruled columns, rows taken from the text lines
+                    column_x = [(c.bbox[0], c.bbox[2]) for c in t.columns]
+                    table = build_table(table_id, t.bbox, "columns", split, column_x=column_x)
+                else:  # ruled cells, possibly merged
+                    spans = tables_mod.ruled_spans(t, len(rows), n_cols)
+                    table = build_table(
+                        table_id, t.bbox, "lines", rows, spans=spans, cell_boxes=tables_mod.ruled_cell_boxes(t)
                     )
-                )
+                table_boxes.append(t.bbox)
+                tables.append(table)
         except Exception as exc:
             warnings.append(f"tables: {_short(exc)}")
+        try:  # horizontal rules only: rows from the rules, columns from the text
+            page_words = [
+                Word(text=normalize_text(w["text"]), x0=w["x0"], top=w["top"], x1=w["x1"], bottom=w["bottom"],
+                     font=w.get("fontname"), size=float(w.get("size") or 0))
+                for w in raw_words
+                if w["text"].strip()
+            ]  # fmt: skip
+            for rows, box, column_x in tables_mod.find_hline_tables(pl_page, page_words, table_boxes):
+                tables.append(build_table(f"p{number}-t{len(tables) + 1}", box, "rows", rows, column_x=column_x))
+                table_boxes.append(box)
+        except Exception as exc:
+            warnings.append(f"rule tables: {_short(exc)}")
 
     words = [
         Word(
@@ -343,17 +354,8 @@ def _page_with_pdfplumber(pl_page: Any, number: int, with_tables: bool) -> tuple
     text_lines = to_text_lines(visual_lines)
     if with_tables:
         try:
-            for rows, box in find_text_tables(text_lines, table_boxes):
-                tables.append(
-                    Table(
-                        id=f"p{number}-t{len(tables) + 1}",
-                        bbox=BBox.of(*box),
-                        strategy="text",
-                        n_rows=len(rows),
-                        n_cols=len(rows[0]),
-                        rows=rows,
-                    )
-                )
+            for rows, box, column_x in find_text_tables(text_lines, table_boxes):
+                tables.append(build_table(f"p{number}-t{len(tables) + 1}", box, "text", rows, column_x=column_x))
         except Exception as exc:
             warnings.append(f"text tables: {_short(exc)}")
 

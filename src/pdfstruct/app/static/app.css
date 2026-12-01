@@ -174,3 +174,8 @@ dialog.wide textarea { min-height: 300px; }
 .bar.idle > i { background: var(--accent-dim); }
 @media (max-width: 820px) { .dock { right: 8px; bottom: 8px; width: calc(100vw - 16px); } }
 .main { padding-bottom: 140px; }
+/* table structure on the page */
+.cellbox { position: absolute; outline: 1px solid rgba(194,65,12,.45); pointer-events: auto; }
+.cellbox.head { background: rgba(194,65,12,.08); }
+.cellbox.merged { outline: 2px solid #C2410C; }
+.colsep { position: absolute; width: 0; border-left: 1.5px dashed rgba(194,65,12,.7); pointer-events: none; }

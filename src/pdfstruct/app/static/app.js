@@ -344,22 +344,44 @@ async function copyText(text, area) {
 
 const AMOUNT_RE = /^\(?[-+]?\d{1,3}(,\d{3})*(\.\d+)?\)?$|^\(?[-+]?\d+(\.\d+)?\)?$/;
 
+/* Header rows as drawn in the PDF: merged cells keep their colspan / rowspan. */
+function headRows(t, numericCol = []) {
+  const grid = t.header_grid && t.header_grid.length > 1 ? t.header_grid : null;
+  if (!grid) {
+    return h('tr', {}, h('th', { scope: 'col', class: 'muted' }, '#'),
+      t.header.map((c, i) => h('th', { scope: 'col', style: numericCol[i] ? 'text-align:right' : '' }, c || `คอลัมน์ ${i + 1}`)));
+  }
+  const spans = t.header_spans || {};
+  const covered = new Set();
+  for (const [key, [rs, cs]] of Object.entries(spans)) {
+    const [r0, c0] = key.split(',').map(Number);
+    for (let r = r0; r < r0 + rs; r++) for (let c = c0; c < c0 + cs; c++) if (r !== r0 || c !== c0) covered.add(`${r},${c}`);
+  }
+  return grid.map((row, r) => h('tr', {},
+    r === 0 ? h('th', { scope: 'col', class: 'muted', rowspan: String(grid.length) }, '#') : null,
+    t.header.map((_, c) => {
+      if (covered.has(`${r},${c}`)) return null;
+      const [rs, cs] = spans[`${r},${c}`] || [1, 1];
+      return h('th', { scope: cs > 1 ? 'colgroup' : 'col', colspan: cs > 1 ? String(cs) : null, rowspan: rs > 1 ? String(rs) : null,
+        style: 'text-align:center;border-bottom:1px solid var(--line)' }, row[c] || '');
+    })));
+}
+
 function tableDialog(id, t) {
   const LIMIT = 1000;
   const rows = t.rows.slice(0, LIMIT);
-  const numericCol = t.header.map((_, c) => {
+  const numericCol = t.header.map((_, c) => (t.column_types && t.column_types[c] === 'number') || (() => {
     const vals = t.rows.map((r) => r[c]).filter((v) => v);
     return vals.length > 0 && vals.every((v) => AMOUNT_RE.test(String(v).trim()));
-  });
-  const table = h('table', { class: 't small', style: 'min-width:100%' },
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col', class: 'muted' }, '#'),
-      t.header.map((c, i) => h('th', { scope: 'col', style: numericCol[i] ? 'text-align:right' : '' }, c || `คอลัมน์ ${i + 1}`)))),
+  })());
+  const table = h('table', { class: 't small', style: 'min-width:100%' }, h('thead', {}, headRows(t, numericCol)),
     h('tbody', {}, rows.map((r, ri) => h('tr', {}, h('td', { class: 'muted' }, ri + 1),
       t.header.map((_, c) => h('td', { style: numericCol[c] ? 'text-align:right;white-space:nowrap' : '' }, r[c] ?? ''))))));
   const dlg = h('dialog', { class: 'wide', 'aria-labelledby': 'tv-title' }, h('div', { class: 'dlg' },
     h('div', { class: 'row', style: 'justify-content:space-between' },
       h('div', {}, h('h2', { class: 'h', id: 'tv-title' }, `${t.title} · ${t.span}`),
-        h('div', { class: 'small muted' }, `${t.n_rows.toLocaleString()} แถว × ${t.n_cols} คอลัมน์` +
+        h('div', { class: 'small muted' }, `${t.n_rows.toLocaleString()} แถวข้อมูล × ${t.n_cols} คอลัมน์` +
+          (t.header_rows > 1 ? ` · หัวตาราง ${t.header_rows} แถว` : '') +
           (t.pages.length > 1 ? ` · รวมจาก ${t.pages.length} หน้าแล้ว` : '') + (t.n_rows > LIMIT ? ` · แสดง ${LIMIT} แถวแรก (ไฟล์ส่งออกมีครบ)` : ''))),
       h('div', { class: 'row' },
         h('a', { class: 'btn primary', href: `/api/documents/${id}/export?format=xlsx`, download: '' }, 'Excel (.xlsx)'),
@@ -485,7 +507,25 @@ async function renderViewer(id, startPage = 1) {
         h('input', { type: 'checkbox', checked: st.show[k], onchange: (e) => { st.show[k] = e.target.checked; drawPane(); } }), label));
     const boxes = [];
     if (st.show.blocks) page.blocks.forEach((b) => boxes.push(boxEl('block', b.bbox, page, null)));
-    if (st.show.tables) page.tables.forEach((t) => boxes.push(boxEl('table', t.bbox, page, `ตาราง ${t.n_rows}×${t.n_cols}`)));
+    if (st.show.tables) page.tables.forEach((t) => {
+      boxes.push(boxEl('table', t.bbox, page, `ตาราง ${t.n_rows - (t.header_rows || 0)}×${t.n_cols}` + (t.header_rows > 1 ? ` · หัว ${t.header_rows} แถว` : '')));
+      const W = page.width || 1, H = page.height || 1;
+      const withBox = (t.cells || []).filter((c) => c.bbox);
+      if (withBox.length) {
+        for (const c of withBox) {
+          const b = c.bbox;
+          boxes.push(h('div', { class: 'cellbox' + (c.header ? ' head' : '') + (c.row_span > 1 || c.col_span > 1 ? ' merged' : ''),
+            title: `แถว ${c.row + 1} คอลัมน์ ${c.col + 1}` + (c.row_span > 1 || c.col_span > 1 ? ` (ผสาน ${c.row_span}×${c.col_span})` : ''),
+            style: `left:${(b.x0 / W) * 100}%;top:${(b.top / H) * 100}%;width:${((b.x1 - b.x0) / W) * 100}%;height:${((b.bottom - b.top) / H) * 100}%` }));
+        }
+      } else {
+        const cols = (t.columns || []).filter((c) => c.x0 != null);
+        for (let i = 1; i < cols.length; i++) {
+          const x = (cols[i - 1].x1 + cols[i].x0) / 2;
+          boxes.push(h('div', { class: 'colsep', style: `left:${(x / W) * 100}%;top:${(t.bbox.top / H) * 100}%;height:${((t.bbox.bottom - t.bbox.top) / H) * 100}%` }));
+        }
+      }
+    });
     if (st.show.fields) fieldBoxes(page).forEach((f) => boxes.push(boxEl(f.region ? 'field region' : 'field', f.bbox, page, f.found === false ? f.name + ' (ไม่พบ)' : f.name, f.name)));
     if (st.draft) boxes.push(h('div', { class: 'box draft', style: `left:${st.draft.x0 * 100}%;top:${st.draft.top * 100}%;width:${(st.draft.x1 - st.draft.x0) * 100}%;height:${(st.draft.bottom - st.draft.top) * 100}%` }));
     const scale = st.zoom <= 1 ? 2 : st.zoom <= 2 ? 3 : 4;  // sharper image when zoomed in
@@ -663,10 +703,13 @@ async function renderViewer(id, startPage = 1) {
           st.tables.map((t) => h('div', { class: 'fcard' },
             h('div', { class: 'row', style: 'justify-content:space-between' },
               h('b', {}, `${t.title} · ${t.span}`),
-              h('span', { class: 'pill' + (t.strategy === 'lines' ? '' : ' table') }, t.strategy === 'columns' ? 'แยกแถวจากข้อความ' : t.strategy === 'text' ? 'ไม่มีเส้น' : 'มีเส้น')),
-            h('div', { class: 'small muted' }, `${t.n_rows.toLocaleString()} แถว × ${t.n_cols} คอลัมน์: ${t.header.filter(Boolean).join(' | ')}`),
+              h('span', { class: 'pill' + (t.strategy === 'lines' ? '' : ' table') }, { columns: 'เส้นคอลัมน์ · แถวจากข้อความ', rows: 'เส้นแนวนอน · คอลัมน์จากแนวข้อความ', text: 'ไม่มีเส้น', lines: 'เส้นครบ' }[t.strategy] || t.strategy)),
+            h('div', { class: 'small muted' }, `${t.n_rows.toLocaleString()} แถวข้อมูล × ${t.n_cols} คอลัมน์` +
+              (t.header_rows > 1 ? ` · หัว ${t.header_rows} แถว` : '') + `: ${t.header.filter(Boolean).join(' | ')}`),
+            t.column_types ? h('div', { class: 'chips' }, t.header.map((name, i) => h('span', { class: 'chip small', title: 'ชนิดข้อมูลของคอลัมน์' },
+              `${name || `คอลัมน์ ${i + 1}`}: ${{ number: 'ตัวเลข', date: 'วันที่/เวลา', text: 'ข้อความ', empty: 'ว่าง' }[t.column_types[i]] || t.column_types[i]}`))) : null,
             h('div', { class: 'table-wrap' }, h('table', { class: 't small' },
-              h('thead', {}, h('tr', {}, t.header.map((c) => h('th', { scope: 'col' }, c || '')))),
+              h('thead', {}, headRows(t)),
               h('tbody', {}, t.rows.slice(0, 3).map((r) => h('tr', {}, t.header.map((_, c) => h('td', { style: 'white-space:nowrap' }, r[c] ?? ''))))))),
             h('div', { class: 'row' },
               h('button', { class: 'btn sm', type: 'button', onclick: () => tableDialog(id, t) }, 'ดูตาราง'),
